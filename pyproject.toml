@@ -1,0 +1,62 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kbd-flash-notify"
+version = "0.1.0"
+description = "Zero-dependency universal keyboard backlight flasher & notification utility for Windows, Linux, and custom/RGB keyboards."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [
+    { name = "kbd-flash-notify contributors" },
+]
+keywords = [
+    "keyboard",
+    "backlight",
+    "rgb",
+    "notification",
+    "alert",
+    "hid",
+    "openrgb",
+    "qmk",
+    "via",
+    "logitech",
+    "razer",
+    "steelseries",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: System :: Hardware",
+    "Topic :: Utilities",
+]
+dependencies = []
+
+[project.optional-dependencies]
+winrt = ["winsdk>=1.0.0b10"]
+
+[project.urls]
+Homepage = "https://github.com/bkaranf/kbd-flash-notify"
+Repository = "https://github.com/bkaranf/kbd-flash-notify"
+Issues = "https://github.com/bkaranf/kbd-flash-notify/issues"
+
+[project.scripts]
+kbd-flash = "kbd_flash_notify.cli:main"
+agy-notify-router = "kbd_flash_notify.antigravity_hook:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]

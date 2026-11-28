@@ -1,0 +1,34 @@
+{
+  "automation_rules": [
+    {
+      "name": "scheduled-dispatcher",
+      "prompt_regex": "^You are the scheduled dispatcher\\.",
+      "workspace_regex": "my-automation-workspace",
+      "ignore_subagent_regex": "^You are a worker subagent\\b",
+      "idle_mode": "no_children_or_error",
+      "flicker_cycles": 4,
+      "on_ms": 450,
+      "off_ms": 450,
+      "extend_on_input": true,
+      "typing_grace_ms": 2000,
+      "post_typing_cycles": 3,
+      "max_duration_s": 30.0
+    }
+  ],
+  "toast_on_active_automation": true,
+  "toast_on_normal_chat": true,
+  "toast_silent": false,
+  "ignore_subagents": true,
+  "ignore_subagent_regex": "",
+  "flicker_cycles": 4,
+  "on_ms": 450,
+  "off_ms": 450,
+  "extend_on_input": true,
+  "typing_grace_ms": 2000,
+  "post_typing_cycles": 3,
+  "max_duration_s": 30.0,
+  "include_lock_leds": false,
+  "backends": null,
+  "antigravity_data_dir": "",
+  "log_file": ""
+}

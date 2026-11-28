@@ -52,9 +52,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "on_ms": 450,
     "off_ms": 450,
     "extend_on_input": True,
-    "typing_grace_ms": 2000,
-    "post_typing_cycles": 3,
-    "max_duration_s": 30.0,
+    "typing_grace_ms": 1500,
+    "post_typing_cycles": 2,
+    "max_duration_s": 15.0,
     "include_lock_leds": False,
     "backends": None,
     "antigravity_data_dir": "",
@@ -297,13 +297,13 @@ def route_stop_event(
             rule.get("extend_on_input", config.get("extend_on_input", True))
         )
         typing_grace_ms = int(
-            rule.get("typing_grace_ms", config.get("typing_grace_ms", 2000))
+            rule.get("typing_grace_ms", config.get("typing_grace_ms", 1500))
         )
         post_typing_cycles = int(
-            rule.get("post_typing_cycles", config.get("post_typing_cycles", 3))
+            rule.get("post_typing_cycles", config.get("post_typing_cycles", 2))
         )
         max_duration_s = float(
-            rule.get("max_duration_s", config.get("max_duration_s", 30.0))
+            rule.get("max_duration_s", config.get("max_duration_s", 15.0))
         )
         backends = rule.get("backends", config.get("backends"))
         include_lock_leds = bool(
@@ -408,9 +408,9 @@ def execute_action(action: dict[str, Any]) -> int:
             include_lock_leds=bool(action.get("include_lock_leds", False)),
             reason=str(action.get("reason") or "idle"),
             extend_on_input=bool(action.get("extend_on_input", True)),
-            typing_grace_ms=int(action.get("typing_grace_ms", 2000)),
-            post_typing_cycles=int(action.get("post_typing_cycles", 3)),
-            max_duration_s=float(action.get("max_duration_s", 30.0)),
+            typing_grace_ms=int(action.get("typing_grace_ms", 1500)),
+            post_typing_cycles=int(action.get("post_typing_cycles", 2)),
+            max_duration_s=float(action.get("max_duration_s", 15.0)),
         )
         return 0
 

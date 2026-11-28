@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import logging
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from ctypes import wintypes
@@ -24,42 +25,77 @@ DEFAULT_MUTEX_NAME = r"Local\KbdFlashNotifyMutex"
 DEFAULT_ON_MS = 450
 DEFAULT_OFF_MS = 450
 DEFAULT_EXTEND_ON_INPUT = True
-DEFAULT_TYPING_GRACE_MS = 2000
-DEFAULT_POST_TYPING_CYCLES = 3
-DEFAULT_MAX_DURATION_S = 30.0
+DEFAULT_TYPING_GRACE_MS = 1500
+DEFAULT_POST_TYPING_CYCLES = 2
+DEFAULT_MAX_DURATION_S = 15.0
 WAIT_OBJECT_0 = 0x00000000
 WAIT_ABANDONED = 0x00000080
 
+# Win32 Raw Input constants (keyboard-only, header-only, zero keylogging)
+_WM_INPUT = 0x00FF
+_WM_CLOSE = 0x0010
+_WM_DESTROY = 0x0002
+_RIDEV_INPUTSINK = 0x00000100
+_RIDEV_REMOVE = 0x00000001
+_RID_HEADER = 0x10000005
+_RIM_TYPEKEYBOARD = 1
+_HID_USAGE_PAGE_GENERIC = 0x01
+_HID_USAGE_GENERIC_KEYBOARD = 0x06
+_HWND_MESSAGE = ctypes.c_void_p(-3)
 
-class _LASTINPUTINFO(ctypes.Structure):
+_LRESULT = ctypes.c_ssize_t
+_WPARAM = ctypes.c_size_t
+_LPARAM = ctypes.c_ssize_t
+
+
+class _RAWINPUTDEVICE(ctypes.Structure):
     _fields_ = [
-        ("cbSize", wintypes.UINT),
-        ("dwTime", wintypes.DWORD),
+        ("usUsagePage", wintypes.USHORT),
+        ("usUsage", wintypes.USHORT),
+        ("dwFlags", wintypes.DWORD),
+        ("hwndTarget", wintypes.HWND),
     ]
 
 
-def get_last_input_tick_ms() -> int | None:
-    """Return Windows ``GetLastInputInfo`` tick timestamp (ms), or ``None`` on non-Windows.
+class _RAWINPUTHEADER(ctypes.Structure):
+    _fields_ = [
+        ("dwType", wintypes.DWORD),
+        ("dwSize", wintypes.DWORD),
+        ("hDevice", wintypes.HANDLE),
+        ("wParam", _WPARAM),
+    ]
 
-    Privacy-safe: only queries the OS idle timestamp (no keylogging, no hooks).
-    """
-    if sys.platform != "win32":
-        return None
-    try:
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        user32.GetLastInputInfo.argtypes = [ctypes.POINTER(_LASTINPUTINFO)]
-        user32.GetLastInputInfo.restype = wintypes.BOOL
-        lii = _LASTINPUTINFO()
-        lii.cbSize = ctypes.sizeof(_LASTINPUTINFO)
-        if not user32.GetLastInputInfo(ctypes.byref(lii)):
-            return None
-        return int(lii.dwTime) & 0xFFFFFFFF
-    except Exception:
-        return None
+
+class _WNDCLASSEXW(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.UINT),
+        ("style", wintypes.UINT),
+        ("lpfnWndProc", ctypes.c_void_p),
+        ("cbClsExtra", ctypes.c_int),
+        ("cbWndExtra", ctypes.c_int),
+        ("hInstance", wintypes.HINSTANCE),
+        ("hIcon", wintypes.HICON),
+        ("hCursor", wintypes.HANDLE),
+        ("hbrBackground", wintypes.HBRUSH),
+        ("lpszMenuName", wintypes.LPCWSTR),
+        ("lpszClassName", wintypes.LPCWSTR),
+        ("hIconSm", wintypes.HICON),
+    ]
+
+
+class _MSG(ctypes.Structure):
+    _fields_ = [
+        ("hwnd", wintypes.HWND),
+        ("message", wintypes.UINT),
+        ("wParam", _WPARAM),
+        ("lParam", _LPARAM),
+        ("time", wintypes.DWORD),
+        ("pt", wintypes.POINT),
+    ]
 
 
 def get_tick_count_ms() -> int:
-    """Return current 32-bit tick counter in ms (matches ``GetLastInputInfo`` on Windows)."""
+    """Return current 32-bit monotonic tick counter in milliseconds."""
     if sys.platform == "win32":
         try:
             kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -74,6 +110,259 @@ def get_tick_count_ms() -> int:
 def _tick_delta_ms(now_tick: int, prev_tick: int) -> int:
     """Wrap-safe unsigned 32-bit tick difference in milliseconds."""
     return (int(now_tick) - int(prev_tick)) & 0xFFFFFFFF
+
+
+class Win32KeyboardActivityMonitor:
+    """Short-lived, keyboard-only physical activity monitor via Win32 Raw Input.
+
+    Registers only HID Usage Page ``0x01`` / Usage ``0x06`` (keyboard) on a
+    hidden ``HWND_MESSAGE`` window and reads ``RID_HEADER`` only — never reading
+    key codes, scan codes, or virtual keys (zero keylogging), and completely
+    ignoring mouse movement, clicks, scrolling, gamepads, and synthetic
+    ``SendInput`` events (``hDevice == 0``).
+    """
+
+    def __init__(self, now_fn: Callable[[], int] = get_tick_count_ms) -> None:
+        self._now_fn = now_fn
+        self._ready = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._hwnd: int = 0
+        self._started: bool = False
+        self._lock = threading.Lock()
+        self._last_key_tick: int = 0  # 0 = no physical keypress observed yet
+
+    @property
+    def started(self) -> bool:
+        return self._started
+
+    def get_last_key_tick_ms(self) -> int | None:
+        """Return ``None`` if monitor failed to start, ``0`` if no keypress yet,
+        or the tick timestamp (ms) of the last physical keyboard event."""
+        if not self._started:
+            return None
+        with self._lock:
+            return self._last_key_tick
+
+    def start(self) -> bool:
+        if sys.platform != "win32":
+            return False
+        if self._thread is not None:
+            return self._started
+        self._thread = threading.Thread(
+            target=self._run_message_loop,
+            name="kbd-flash-rawinput",
+            daemon=True,
+        )
+        self._thread.start()
+        self._ready.wait(timeout=1.0)
+        return self._started
+
+    def stop(self) -> None:
+        if sys.platform == "win32" and self._hwnd:
+            try:
+                user32 = ctypes.WinDLL("user32", use_last_error=True)
+                user32.PostMessageW.argtypes = [
+                    wintypes.HWND,
+                    wintypes.UINT,
+                    _WPARAM,
+                    _LPARAM,
+                ]
+                user32.PostMessageW.restype = wintypes.BOOL
+                user32.PostMessageW(self._hwnd, _WM_CLOSE, 0, 0)
+            except Exception:
+                pass
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
+            self._thread = None
+        self._hwnd = 0
+        self._started = False
+
+    def __enter__(self) -> Win32KeyboardActivityMonitor:
+        self.start()
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.stop()
+
+    def _run_message_loop(self) -> None:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        WNDPROC = ctypes.WINFUNCTYPE(
+            _LRESULT, wintypes.HWND, wintypes.UINT, _WPARAM, _LPARAM
+        )
+
+        user32.DefWindowProcW.argtypes = [
+            wintypes.HWND,
+            wintypes.UINT,
+            _WPARAM,
+            _LPARAM,
+        ]
+        user32.DefWindowProcW.restype = _LRESULT
+        user32.RegisterClassExW.argtypes = [ctypes.POINTER(_WNDCLASSEXW)]
+        user32.RegisterClassExW.restype = wintypes.ATOM
+        user32.UnregisterClassW.argtypes = [wintypes.LPCWSTR, wintypes.HINSTANCE]
+        user32.UnregisterClassW.restype = wintypes.BOOL
+        user32.CreateWindowExW.argtypes = [
+            wintypes.DWORD,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            wintypes.HWND,
+            wintypes.HMENU,
+            wintypes.HINSTANCE,
+            wintypes.LPVOID,
+        ]
+        user32.CreateWindowExW.restype = wintypes.HWND
+        user32.DestroyWindow.argtypes = [wintypes.HWND]
+        user32.DestroyWindow.restype = wintypes.BOOL
+        user32.RegisterRawInputDevices.argtypes = [
+            ctypes.POINTER(_RAWINPUTDEVICE),
+            wintypes.UINT,
+            wintypes.UINT,
+        ]
+        user32.RegisterRawInputDevices.restype = wintypes.BOOL
+        user32.GetRawInputData.argtypes = [
+            wintypes.HANDLE,
+            wintypes.UINT,
+            ctypes.c_void_p,
+            ctypes.POINTER(wintypes.UINT),
+            wintypes.UINT,
+        ]
+        user32.GetRawInputData.restype = wintypes.UINT
+        user32.GetMessageW.argtypes = [
+            ctypes.POINTER(_MSG),
+            wintypes.HWND,
+            wintypes.UINT,
+            wintypes.UINT,
+        ]
+        user32.GetMessageW.restype = wintypes.BOOL
+        user32.TranslateMessage.argtypes = [ctypes.POINTER(_MSG)]
+        user32.DispatchMessageW.argtypes = [ctypes.POINTER(_MSG)]
+        user32.PostQuitMessage.argtypes = [ctypes.c_int]
+        kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+        kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+
+        header_size = ctypes.sizeof(_RAWINPUTHEADER)
+
+        def _wndproc(hwnd: int, msg: int, wparam: int, lparam: int) -> int:
+            if msg == _WM_INPUT:
+                hdr = _RAWINPUTHEADER()
+                cb = wintypes.UINT(header_size)
+                res = user32.GetRawInputData(
+                    lparam,
+                    _RID_HEADER,
+                    ctypes.byref(hdr),
+                    ctypes.byref(cb),
+                    header_size,
+                )
+                if (
+                    res != 0xFFFFFFFF
+                    and hdr.dwType == _RIM_TYPEKEYBOARD
+                    and hdr.hDevice
+                ):
+                    tick = int(self._now_fn()) & 0xFFFFFFFF
+                    if tick == 0:
+                        tick = 1
+                    with self._lock:
+                        self._last_key_tick = tick
+                return 0
+            if msg == _WM_CLOSE:
+                user32.DestroyWindow(hwnd)
+                return 0
+            if msg == _WM_DESTROY:
+                user32.PostQuitMessage(0)
+                return 0
+            return int(user32.DefWindowProcW(hwnd, msg, wparam, lparam))
+
+        wndproc_cb = WNDPROC(_wndproc)
+        hinstance = kernel32.GetModuleHandleW(None)
+        class_name = f"KbdFlashRawInput_{threading.get_ident()}_{time.time_ns()}"
+
+        wc = _WNDCLASSEXW()
+        wc.cbSize = ctypes.sizeof(_WNDCLASSEXW)
+        wc.lpfnWndProc = ctypes.cast(wndproc_cb, ctypes.c_void_p)
+        wc.hInstance = hinstance
+        wc.lpszClassName = class_name
+
+        atom = user32.RegisterClassExW(ctypes.byref(wc))
+        if not atom:
+            logger.debug("RegisterClassExW failed for keyboard activity monitor")
+            self._ready.set()
+            return
+
+        hwnd = 0
+        registered = False
+        try:
+            hwnd = user32.CreateWindowExW(
+                0,
+                class_name,
+                "",
+                0,
+                0,
+                0,
+                0,
+                0,
+                _HWND_MESSAGE,
+                None,
+                hinstance,
+                None,
+            )
+            if not hwnd:
+                logger.debug("CreateWindowExW(HWND_MESSAGE) failed")
+                self._ready.set()
+                return
+
+            rid = _RAWINPUTDEVICE(
+                usUsagePage=_HID_USAGE_PAGE_GENERIC,
+                usUsage=_HID_USAGE_GENERIC_KEYBOARD,
+                dwFlags=_RIDEV_INPUTSINK,
+                hwndTarget=hwnd,
+            )
+            if not user32.RegisterRawInputDevices(
+                ctypes.byref(rid), 1, ctypes.sizeof(_RAWINPUTDEVICE)
+            ):
+                logger.debug("RegisterRawInputDevices failed")
+                user32.DestroyWindow(hwnd)
+                self._ready.set()
+                return
+
+            registered = True
+            self._hwnd = int(hwnd)
+            self._started = True
+            self._ready.set()
+
+            msg_struct = _MSG()
+            while user32.GetMessageW(ctypes.byref(msg_struct), None, 0, 0) > 0:
+                user32.TranslateMessage(ctypes.byref(msg_struct))
+                user32.DispatchMessageW(ctypes.byref(msg_struct))
+        except Exception as exc:
+            logger.debug("Win32KeyboardActivityMonitor loop error: %s", exc)
+            self._ready.set()
+        finally:
+            if registered:
+                try:
+                    rid_rm = _RAWINPUTDEVICE(
+                        usUsagePage=_HID_USAGE_PAGE_GENERIC,
+                        usUsage=_HID_USAGE_GENERIC_KEYBOARD,
+                        dwFlags=_RIDEV_REMOVE,
+                        hwndTarget=None,
+                    )
+                    user32.RegisterRawInputDevices(
+                        ctypes.byref(rid_rm), 1, ctypes.sizeof(_RAWINPUTDEVICE)
+                    )
+                except Exception:
+                    pass
+            try:
+                user32.UnregisterClassW(class_name, hinstance)
+            except Exception:
+                pass
+            self._hwnd = 0
+            self._started = False
 
 
 class CrossProcessMutex:
@@ -320,8 +609,16 @@ def flicker_all(
                 extended_for_input=False,
             )
 
-        in_fn = input_tick_fn if input_tick_fn is not None else get_last_input_tick_ms
         now_fn = now_tick_fn if now_tick_fn is not None else get_tick_count_ms
+        kb_monitor: Win32KeyboardActivityMonitor | None = None
+        if input_tick_fn is not None:
+            in_fn = input_tick_fn
+        elif extend_on_input:
+            kb_monitor = Win32KeyboardActivityMonitor(now_fn=now_fn)
+            kb_monitor.start()
+            in_fn = kb_monitor.get_last_key_tick_ms
+        else:
+            in_fn = lambda: None
         on_sec = on_ms / 1000.0
         off_sec = off_ms / 1000.0
 
@@ -334,110 +631,114 @@ def flicker_all(
         cycles_completed = 0
         extended_for_input = False
 
-        with ThreadPoolExecutor(max_workers=len(targets)) as pool:
-            # 1. Snapshot all devices concurrently
-            snap_futs = {
-                pool.submit(b.snapshot, d): (b, d) for b, d in targets
-            }
-            for fut, (b, d) in snap_futs.items():
+        try:
+            with ThreadPoolExecutor(max_workers=len(targets)) as pool:
+                # 1. Snapshot all devices concurrently
+                snap_futs = {
+                    pool.submit(b.snapshot, d): (b, d) for b, d in targets
+                }
+                for fut, (b, d) in snap_futs.items():
+                    try:
+                        st = fut.result()
+                        snapshotted.append((b, d, st))
+                        active.append((b, d))
+                    except Exception as exc:
+                        errors[d.id] = f"snapshot failed: {exc}"
+                        restored_map[d.id] = False
+
+                # 2. Synchronized lockstep flicker loop across all active devices
+                baseline_input = in_fn() if extend_on_input else None
+                start_tick = now_fn()
+                saw_input = False
+                post_remaining: int | None = None
+
                 try:
-                    st = fut.result()
-                    snapshotted.append((b, d, st))
-                    active.append((b, d))
-                except Exception as exc:
-                    errors[d.id] = f"snapshot failed: {exc}"
-                    restored_map[d.id] = False
+                    while active:
+                        for phase_on, sleep_sec in ((False, off_sec), (True, on_sec)):
+                            if not active:
+                                break
+                            phase_futs = {
+                                pool.submit(b.set_level, d, phase_on): (b, d)
+                                for b, d in active
+                            }
+                            still_active: list[tuple[KeyboardBackend, KeyboardDevice]] = []
+                            for fut, (b, d) in phase_futs.items():
+                                try:
+                                    fut.result()
+                                    still_active.append((b, d))
+                                except Exception as exc:
+                                    errors[d.id] = f"flicker failed: {exc}"
+                            active = still_active
+                            if active and sleep_sec > 0:
+                                time.sleep(sleep_sec)
 
-            # 2. Synchronized lockstep flicker loop across all active devices
-            baseline_input = in_fn() if extend_on_input else None
-            start_tick = now_fn()
-            saw_input = False
-            post_remaining: int | None = None
-
-            try:
-                while active:
-                    for phase_on, sleep_sec in ((False, off_sec), (True, on_sec)):
                         if not active:
                             break
-                        phase_futs = {
-                            pool.submit(b.set_level, d, phase_on): (b, d)
-                            for b, d in active
-                        }
-                        still_active: list[tuple[KeyboardBackend, KeyboardDevice]] = []
-                        for fut, (b, d) in phase_futs.items():
-                            try:
-                                fut.result()
-                                still_active.append((b, d))
-                            except Exception as exc:
-                                errors[d.id] = f"flicker failed: {exc}"
-                        active = still_active
-                        if active and sleep_sec > 0:
-                            time.sleep(sleep_sec)
 
-                    if not active:
-                        break
+                        cycles_completed += 1
 
-                    cycles_completed += 1
+                        # Check whether physical keyboard input occurred during flicker
+                        cur_input: int | None = None
+                        if extend_on_input and baseline_input is not None:
+                            cur_input = in_fn()
+                            if cur_input is not None and cur_input != baseline_input:
+                                saw_input = True
 
-                    # Check whether user input occurred during flicker
-                    cur_input: int | None = None
-                    if extend_on_input and baseline_input is not None:
-                        cur_input = in_fn()
-                        if cur_input is not None and cur_input != baseline_input:
-                            saw_input = True
+                        # Always complete at least the requested baseline cycles
+                        if cycles_completed < cycles:
+                            continue
 
-                    # Always complete at least the requested baseline cycles
-                    if cycles_completed < cycles:
-                        continue
+                        if not extend_on_input or not saw_input:
+                            break
 
-                    if not extend_on_input or not saw_input:
-                        break
+                        elapsed_s = _tick_delta_ms(now_fn(), start_tick) / 1000.0
+                        if max_duration_s > 0 and elapsed_s >= max_duration_s:
+                            logger.debug(
+                                "Reached max_duration_s=%.1fs after %d cycles; stopping.",
+                                max_duration_s,
+                                cycles_completed,
+                            )
+                            break
 
-                    elapsed_s = _tick_delta_ms(now_fn(), start_tick) / 1000.0
-                    if max_duration_s > 0 and elapsed_s >= max_duration_s:
-                        logger.debug(
-                            "Reached max_duration_s=%.1fs after %d cycles; stopping.",
-                            max_duration_s,
-                            cycles_completed,
+                        idle_ms = (
+                            _tick_delta_ms(now_fn(), cur_input)
+                            if cur_input is not None
+                            else typing_grace_ms
                         )
+                        if idle_ms < typing_grace_ms:
+                            # User is still actively typing (or within quiet grace): reset tail
+                            post_remaining = post_typing_cycles
+                            extended_for_input = True
+                            continue
+
+                        # User has been quiet for >= typing_grace_ms: count down post-typing tail
+                        if post_remaining is None:
+                            post_remaining = post_typing_cycles
+                        if post_remaining > 0:
+                            post_remaining -= 1
+                            extended_for_input = True
+                            continue
                         break
-
-                    idle_ms = (
-                        _tick_delta_ms(now_fn(), cur_input)
-                        if cur_input is not None
-                        else typing_grace_ms
-                    )
-                    if idle_ms < typing_grace_ms:
-                        # User is still typing (or within quiet grace): reset post-typing tail
-                        post_remaining = post_typing_cycles
-                        extended_for_input = True
-                        continue
-
-                    # User has been quiet for >= typing_grace_ms: count down post-typing tail
-                    if post_remaining is None:
-                        post_remaining = post_typing_cycles
-                    if post_remaining > 0:
-                        post_remaining -= 1
-                        extended_for_input = True
-                        continue
-                    break
-            finally:
-                # 3. Restore every snapshotted device concurrently
-                restore_futs = {
-                    pool.submit(b.restore, d, st): (b, d)
-                    for b, d, st in snapshotted
-                }
-                for fut, (_, d) in restore_futs.items():
-                    try:
-                        fut.result()
-                        restored_map[d.id] = True
-                    except Exception as restore_exc:
-                        restored_map[d.id] = False
-                        prev = errors.get(d.id)
-                        if prev:
-                            errors[d.id] = f"{prev}; restore failed: {restore_exc}"
-                        else:
-                            errors[d.id] = f"restore failed: {restore_exc}"
+                finally:
+                    # 3. Restore every snapshotted device concurrently
+                    restore_futs = {
+                        pool.submit(b.restore, d, st): (b, d)
+                        for b, d, st in snapshotted
+                    }
+                    for fut, (_, d) in restore_futs.items():
+                        try:
+                            fut.result()
+                            restored_map[d.id] = True
+                        except Exception as restore_exc:
+                            restored_map[d.id] = False
+                            prev = errors.get(d.id)
+                            if prev:
+                                errors[d.id] = f"{prev}; restore failed: {restore_exc}"
+                            else:
+                                errors[d.id] = f"restore failed: {restore_exc}"
+        finally:
+            if kb_monitor is not None:
+                kb_monitor.stop()
 
         results = [
             DeviceFlickerResult(

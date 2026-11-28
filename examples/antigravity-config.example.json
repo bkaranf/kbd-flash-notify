@@ -10,9 +10,9 @@
       "on_ms": 450,
       "off_ms": 450,
       "extend_on_input": true,
-      "typing_grace_ms": 2000,
-      "post_typing_cycles": 3,
-      "max_duration_s": 30.0
+      "typing_grace_ms": 1500,
+      "post_typing_cycles": 2,
+      "max_duration_s": 15.0
     }
   ],
   "toast_on_active_automation": true,
@@ -24,9 +24,9 @@
   "on_ms": 450,
   "off_ms": 450,
   "extend_on_input": true,
-  "typing_grace_ms": 2000,
-  "post_typing_cycles": 3,
-  "max_duration_s": 30.0,
+  "typing_grace_ms": 1500,
+  "post_typing_cycles": 2,
+  "max_duration_s": 15.0,
   "include_lock_leds": false,
   "backends": null,
   "antigravity_data_dir": "",

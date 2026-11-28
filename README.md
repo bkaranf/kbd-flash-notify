@@ -79,13 +79,13 @@ kbd-flash --dry-run --verbose --reason test
 | `--list` | `false` | Print registered backends and discovered keyboards, then exit. |
 | `--dry-run` | `false` | Run discovery without toggling any keyboard lights. |
 | `--reason TEXT` | `""` | Optional trigger label for verbose logging (e.g. `idle`, `error`, `test`). |
-| `--no-extend-on-input` | `false` | Disable typing-aware flicker extension when user input occurs mid-alert. |
-| `--typing-grace-ms MS` | `2000` | Quiet interval after last input before post-typing cycles begin. |
-| `--post-typing-cycles N` | `3` | Full flicker cycles to run after typing stops (so alerts are never missed mid-typing). |
-| `--max-duration-s SEC` | `30.0` | Hard safety cap in seconds on total flicker duration when extending for typing. |
+| `--no-extend-on-input` | `false` | Disable typing-aware flicker extension when physical keyboard typing occurs mid-alert. |
+| `--typing-grace-ms MS` | `1500` | Quiet interval after last physical keypress before post-typing cycles begin. |
+| `--post-typing-cycles N` | `2` | Full flicker cycles to run after typing stops (so alerts are never missed mid-typing). |
+| `--max-duration-s SEC` | `15.0` | Hard safety cap in seconds on total flicker duration when extending for typing. |
 | `--verbose` | `false` | Print diagnostic and per-device restoration output. |
 
-> **Typing-aware flicker extension (Windows):** Uses the privacy-safe OS idle timestamp (`GetLastInputInfo` — no keylogging or keyboard hooks). If you are actively typing when an alert starts, all keyboards stay in sync and keep flickering through your typing + a `2000ms` quiet grace + `3` unmistakable post-typing cycles (capped at `30.0s`), then restore their exact prior state.
+> **Typing-aware flicker extension (Windows):** Uses a short-lived Win32 Raw Input keyboard-only monitor (`RID_HEADER` only — never reads key codes/scan codes, zero keylogging, and completely ignores mouse movement, clicks, scrolling, and gamepads). If you are actively typing on a physical keyboard when an alert starts, all keyboards stay in sync through your typing + a `1500ms` quiet grace + `2` unmistakable post-typing cycles (capped at `15.0s`), then restore their exact prior state.
 
 ---
 
@@ -150,9 +150,9 @@ When running scheduled background automations in Google Antigravity, idle ticks 
       "on_ms": 450,
       "off_ms": 450,
       "extend_on_input": true,
-      "typing_grace_ms": 2000,
-      "post_typing_cycles": 3,
-      "max_duration_s": 30.0
+      "typing_grace_ms": 1500,
+      "post_typing_cycles": 2,
+      "max_duration_s": 15.0
     }
   ],
   "toast_on_active_automation": true,
@@ -164,9 +164,9 @@ When running scheduled background automations in Google Antigravity, idle ticks 
   "on_ms": 450,
   "off_ms": 450,
   "extend_on_input": true,
-  "typing_grace_ms": 2000,
-  "post_typing_cycles": 3,
-  "max_duration_s": 30.0,
+  "typing_grace_ms": 1500,
+  "post_typing_cycles": 2,
+  "max_duration_s": 15.0,
   "include_lock_leds": false,
   "backends": null,
   "antigravity_data_dir": "",

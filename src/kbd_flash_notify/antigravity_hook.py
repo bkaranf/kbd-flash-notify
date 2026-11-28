@@ -38,7 +38,7 @@ ERROR_TERMINATION_REASONS = frozenset(
 )
 
 SUBAGENT_TRANSCRIPT_RE = re.compile(
-    r'"(?:name|tool_name|toolName)"\s*:\s*"invoke_subagent"|\binvoke_subagent\b'
+    r'"(?:name|tool_name|toolName)"\s*:\s*"invoke_subagent"'
 )
 
 DEFAULT_CONFIG: dict[str, Any] = {

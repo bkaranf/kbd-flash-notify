@@ -245,6 +245,28 @@ class TestAntigravityHookRouting(unittest.TestCase):
         self.assertEqual(action["kind"], "toast")
         self.assertEqual(action["reason"], "active_automation")
 
+    def test_idle_transcript_mentioning_invoke_subagent_in_prose_still_flickers(self) -> None:
+        # Reading an instruction doc that mentions `invoke_subagent` in prose must NOT
+        # be treated as an active subagent tool call.
+        _create_mock_summaries_db(self.agy_dir, [("alpha-idle-prose", "", "Scheduled Dispatcher")])
+        transcript = self.tmp / "idle_prose_transcript.jsonl"
+        transcript.write_text(
+            '{"step": 1, "tool_calls": [{"name": "read_file"}], '
+            '"result": "Start one worker per task using invoke_subagent when open tasks exist."}\n',
+            encoding="utf-8",
+        )
+        payload = {
+            "conversationId": "alpha-idle-prose",
+            "terminationReason": "NO_TOOL_CALL",
+            "fullyIdle": True,
+            "transcriptPath": str(transcript),
+            "lastUserInput": "You are the scheduled dispatcher. Your model is alpha. Read DISPATCHER.md.",
+            "workspacePaths": [r"C:\workspaces\automation-workspace"],
+        }
+        action = antigravity_hook.route_stop_event(payload, self.config)
+        self.assertEqual(action["kind"], "flicker")
+        self.assertEqual(action["reason"], "idle")
+
     def test_worker_subagent_skipped_by_db_and_regex(self) -> None:
         _create_mock_summaries_db(
             self.agy_dir,

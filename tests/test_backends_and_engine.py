@@ -138,6 +138,7 @@ class TestEngine(unittest.TestCase):
             cycles=3,
             on_ms=1,
             off_ms=1,
+            extend_on_input=False,
             mutex=mtx,
             backend_instances=[b1, b2, b_fb],
         )
@@ -169,6 +170,7 @@ class TestEngine(unittest.TestCase):
             cycles=2,
             on_ms=0,
             off_ms=0,
+            extend_on_input=False,
             mutex=_AllowMutex(),
             backend_instances=[empty, b_fb],
         )
@@ -190,6 +192,7 @@ class TestEngine(unittest.TestCase):
             on_ms=0,
             off_ms=0,
             include_lock_leds=True,
+            extend_on_input=False,
             mutex=_AllowMutex(),
             backend_instances=[b1, b_fb],
         )
@@ -204,6 +207,7 @@ class TestEngine(unittest.TestCase):
             cycles=3,
             on_ms=0,
             off_ms=0,
+            extend_on_input=False,
             mutex=_AllowMutex(),
             backend_instances=[b1],
         )

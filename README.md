@@ -178,49 +178,6 @@ Override the config path via `--config <path>` or the `KBD_FLASH_NOTIFY_CONFIG` 
 
 ---
 
-## Claude Code Integration (`Stop` & `Notification` Hooks)
-
-`kbd-flash-notify` also includes a lightweight, non-blocking Claude Code hook adapter (`claude-kbd-flash-hook` / `python -m kbd_flash_notify.claude_hook`) that flashes connected keyboards when Claude finishes a turn (`Stop`) or needs your attention (`Notification`: `permission_prompt`, `elicitation_dialog`, `idle_prompt`) — without modifying or disabling Claude Code's built-in notifications.
-
-Add to `~/.claude/settings.json` (merge under `"hooks"`):
-
-```json
-{
-  "hooks": {
-    "Stop": [
-      {
-        "matcher": "",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python -m kbd_flash_notify.claude_hook --event Stop",
-            "async": true,
-            "timeout": 10
-          }
-        ]
-      }
-    ],
-    "Notification": [
-      {
-        "matcher": "permission_prompt|elicitation_dialog|idle_prompt",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python -m kbd_flash_notify.claude_hook --event Notification",
-            "async": true,
-            "timeout": 10
-          }
-        ]
-      }
-    ]
-  }
-}
-```
-
-Optional config can be placed at `~/.claude/kbd-flash-notify.json` (see [`examples/claude-config.example.json`](examples/claude-config.example.json)) or overridden via `--config <path>` / `CLAUDE_KBD_FLASH_CONFIG`.
-
----
-
 ## Adding a Keyboard Backend
 
 Subclass `KeyboardBackend` in `src/kbd_flash_notify/backends/` and add its module path to `_BACKEND_MODULES` in `src/kbd_flash_notify/backends/__init__.py`:

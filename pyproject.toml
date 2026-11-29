@@ -54,7 +54,6 @@ Issues = "https://github.com/bkaranf/kbd-flash-notify/issues"
 [project.scripts]
 kbd-flash = "kbd_flash_notify.cli:main"
 agy-notify-router = "kbd_flash_notify.antigravity_hook:main"
-claude-kbd-flash-hook = "kbd_flash_notify.claude_hook:main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }
